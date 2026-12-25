@@ -1,4 +1,4 @@
--- pHook UI v1.3.1 - by puredevboss - github.com/puredevboss/pHook-UI
+-- pHook UI v1.3.2 - by puredevboss - github.com/puredevboss/pHook-UI
 -- Matcha External Use Only. MIT License, see LICENSE.
 
 --[[ ===========================================================================
@@ -2502,35 +2502,185 @@ local Library = (function()
             end
             say(g.hv, r.tip)
         end
-        -- the figure: x from its middle, y, width, height, corner
         F.LEVELS = {{'Low', {240, 204, 109}}, {'Medium', {246, 140, 62}}, {'Max', {235, 72, 84}}}
         F.PARTS = {'Head', 'Neck', 'Chest', 'Stomach', 'Pelvis', 'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg'}
-        F.BODY = {Head = {-11, 0, 22, 22, 11}, Neck = {-5, 23, 10, 6, 2}, Chest = {-19, 30, 38, 34, 7},
-            Stomach = {-16, 65, 32, 20, 4}, Pelvis = {-17, 86, 34, 14, 5}, ['Left Arm'] = {-32, 31, 11, 56, 5},
-            ['Right Arm'] = {21, 31, 11, 56, 5}, ['Left Leg'] = {-17, 101, 16, 62, 6},
-            ['Right Leg'] = {1, 101, 16, 62, 6}}
+        -- the figure: a plain cut-out man, x from its middle, y from the top. Each part is boxes ('f': x, y, w, h,
+        -- corner) and circles ('d': x, y, radius); box = where it is clicked. Drawn in F.BODYORDER (later on top,
+        -- so the parts join without a seam) and clicked in F.BODYHIT order
+        F.BODY = {
+            Head = {{'d', 0, 15.4, 15.2}, box = {-15, 0, 30, 31}},
+            -- no neck is drawn; a game that offers it clicks it in the gap under the head
+            Neck = {box = {-7, 30, 14, 6}},
+            Chest = {{'f', -29.6, 35.8, 59.2, 22.5, 9}, {'f', -13.9, 50, 27.8, 22, 0}, box = {-29.6, 35, 59.2, 37}},
+            Stomach = {{'f', -13.9, 71.5, 27.8, 17, 0}, box = {-13.9, 72, 27.8, 16}},
+            Pelvis = {{'f', -13.9, 88, 27.8, 14, 0}, box = {-13.9, 88, 27.8, 14}},
+            ['Left Arm'] = {{'f', -29.6, 50, 11.4, 51.8, 5.7}, box = {-29.6, 58, 11.4, 44}},
+            ['Right Arm'] = {{'f', 18.2, 50, 11.4, 51.8, 5.7}, box = {18.2, 58, 11.4, 44}},
+            ['Left Leg'] = {{'f', -13.9, 95, 12.2, 61.8, 5.8}, box = {-13.9, 102, 12.2, 55}},
+            ['Right Leg'] = {{'f', 1.7, 95, 12.2, 61.8, 5.8}, box = {1.7, 102, 12.2, 55}},
+        }
+        F.BODYHIT = {'Head', 'Neck', 'Left Arm', 'Right Arm', 'Chest', 'Stomach', 'Pelvis', 'Left Leg', 'Right Leg'}
+        F.BODYORDER = {'Left Arm', 'Right Arm', 'Left Leg', 'Right Leg', 'Pelvis', 'Stomach', 'Neck', 'Chest', 'Head'}
+        do
+            -- the figure's parts placed at ox, oy
+            function F.bodyOf(ox, oy)
+                local B = {}
+                for name, list in pairs(F.BODY) do
+                    local out = {}
+                    for i, s in ipairs(list) do
+                        out[i] = s[1] == 'd' and {'d', ox + s[2], oy + s[3], s[4]}
+                            or {'f', ox + s[2], oy + s[3], s[4], s[5], s[6]}
+                    end
+                    local b = list.box
+                    out.box = {ox + b[1], oy + b[2], b[3], b[4]}
+                    B[name] = out
+                end
+                return B
+            end
+            -- a picture figure: art = {w=, h=, parts = {Name = {x, y, w, h, base64 dots}}}, a dot being one byte,
+            -- opacity * 16 + shade. A part is drawn as its own picture in colour c (Matcha cannot tint one), shaded
+            -- by its dots; g grows it outward. Pictures are kept by part and colour
+            function F.artPart(art, o, c, ax, ay, u, a, g)
+                local p = o and art.parts[o]
+                if not p then
+                    slot('Image', 0)
+                    return
+                end
+                local q = {px(c[1] / 6) * 6, px(c[2] / 6) * 6, px(c[3] / 6) * 6}
+                local key = 'fa' .. o .. q[1] .. ',' .. q[2] .. ',' .. q[3]
+                picture(key, ax + p[1] * u - g, ay + p[2] * u - g, p[3] * u + 2 * g, p[4] * u + 2 * g, a, function()
+                    local s = art.png[key]
+                    if not s then
+                        local d, w, cr, cg, cb = art.d[o], p[3], min(255, q[1]), min(255, q[2]), min(255, q[3])
+                        s = F.png(w, p[4], function(x, y)
+                            local v = d:byte(y * w + x + 1)
+                            local k = .38 + .62 * (v % 16) / 15
+                            return string.char(round(cr * k), round(cg * k), round(cb * k), floor(v / 16) * 17)
+                        end)
+                        art.png[key] = s
+                    end
+                    return s
+                end)
+            end
+            -- draw one part's shapes; g grows them outward (the glow behind the live part)
+            function F.drawPart(list, c, a, g)
+                for _, s in ipairs(list) do
+                    if s[1] == 'd' then disc(s[2], s[3], s[4] + g, c, a)
+                    else fill(s[2] - g, s[3] - g, s[4] + 2 * g, s[5] + 2 * g, s[6] + g, c, a) end
+                end
+            end
+        end
+        -- r.live(): the part in use right now (an aimbot's pick); it glows and is named under the legend
         function DRAW.figure(r, g)
-            local v, cx, Y, got, over = r:get(), g.R - 58, g.Y + 8, {}, nil
+            -- a picture figure is drawn taller (FH) on a wider plate (PW)
+            -- a picture figure fills its card: centred on a plate the card's width, its legend underneath
+            local A = r.art and true or false
+            local FH, PW = A and 280 or 157, A and (g.R - g.L) or 92
+            local v, got, over = r:get(), {}, nil
+            local cx, Y = A and (g.L + g.R) / 2 or g.R - PW / 2 - 12, A and g.Y + 40 or g.Y + 8
             for _, o in ipairs(r.options) do
                 if v[o] then insert(got, o) end
             end
-            label(r, g, mixc(K.mid, K.lift, hov(r.uid, g.hv)), cx - 50, g.Y + 22)
-            for _, o in ipairs(r.options) do
-                local b, id = F.BODY[o], 'bo' .. r.uid .. o
-                local hv = hot(cx + b[1] - 1, Y + b[2], b[3] + 2, b[4] + 1)
-                local on, e, c = tween(id, v[o] and 1 or 0, T.hover), hov(id, hv), acc
-                if hv then over = o end
-                if r.levels then
-                    local s = an('bl' .. id)
-                    if v[o] then s.to = clamp(F.level(v[o]), 1, #r.levels) end
-                    local q = clamp(expo('bq' .. id, s.to or 1, 18), 1, #r.levels)
-                    local i = min(floor(q), max(1, #r.levels - 1))
-                    c = mixc(r.levels[i][2], r.levels[min(i + 1, #r.levels)][2], q - i)
-                end
-                fill(cx + b[1], Y + b[2], b[3], b[4], b[5], mixc(mixc(K.track, K.low, e * .45), c,
-                    on * (.82 + .18 * e)))
-                if press(hv) then r:pick(o) end
+            local has = {}
+            for _, o in ipairs(r.options) do has[o] = true end
+            local B = F.bodyOf(cx, Y)
+            local live = r.live and F.try(r.live) or nil
+            if live and not (has[live] and B[live]) then live = nil end
+            local pulse = .5 + .5 * math.sin(os.clock() * 6)
+            -- a plate behind the body and a shadow under the feet
+            if A then
+                panel(g.L, g.Y + 32, PW, FH + 16, T.rBox, mixc(K.card, K.field, .55), mixc(K.card, K.line, .85))
+            else
+                panel(cx - PW / 2, g.Y + 2, PW, g.h - 6, T.rBox, mixc(K.card, K.field, .55), mixc(K.card, K.line, .85))
             end
+            fill(cx - 19, Y + FH + 1, 38, 3, 1.5, K.black, .3)
+            label(r, g, mixc(K.mid, K.lift, hov(r.uid, g.hv)), A and g.R or cx - PW / 2 - 4, g.Y + 22)
+            -- r.art: a picture figure (see F.artPart); its parts are picked by the dots under the cursor
+            local art, u, ax, ay = r.art, 1, 0, 0
+            if art then
+                if not art.d then
+                    art.d, art.png = {}, {}
+                    for name, p in pairs(art.parts) do art.d[name] = base64decode(p[5]) end
+                end
+                u = FH / art.h
+                ax, ay = cx - art.w * u / 2, Y
+                if hot(ax, ay, art.w * u, art.h * u) then
+                    local i0, j0 = floor((mx() - ax) / u), floor((my() - ay) / u)
+                    for _, o in ipairs(F.BODYHIT) do
+                        local p = art.parts[o]
+                        if p and has[o] then
+                            local i, j = i0 - p[1], j0 - p[2]
+                            if i >= 0 and j >= 0 and i < p[3] and j < p[4] and art.d[o]:byte(j * p[3] + i + 1) >= 48 then
+                                over = o
+                                break
+                            end
+                        end
+                    end
+                end
+            else
+                for _, o in ipairs(F.BODYHIT) do
+                    local b = B[o].box
+                    if not over and has[o] and hot(b[1], b[2], b[3], b[4]) then over = o end
+                end
+            end
+            local cols, liveC, arts = {}, acc, {}
+            for _, o in ipairs(F.BODYORDER) do
+                if has[o] then
+                    local id, c = 'bo' .. r.uid .. o, acc
+                    if r.levels then
+                        local s = an('bl' .. id)
+                        if v[o] then s.to = clamp(F.level(v[o]), 1, #r.levels) end
+                        local q = clamp(expo('bq' .. id, s.to or 1, 18), 1, #r.levels)
+                        local i = min(floor(q), max(1, #r.levels - 1))
+                        c = mixc(r.levels[i][2], r.levels[min(i + 1, #r.levels)][2], q - i)
+                    end
+                    local on, e = tween(id, v[o] and 1 or 0, T.hover), hov(id, over == o)
+                    cols[o] = mixc(mixc(K.track, K.low, e * .35), c, on * (.85 + .15 * e))
+                    if live == o then liveC = c end
+                    if art then
+                        local lv = r.levels and r.levels[clamp(an('bl' .. id).to or 1, 1, #r.levels)][2] or acc
+                        arts[o] = {on = on, e = e, c = lv}
+                    end
+                end
+            end
+            -- the live part's glow goes under the body, so only its outer edge shows
+            if art then
+                -- one picture per part and colour; the same pictures are asked for every frame, so none is rebuilt
+                local lp = live and art.parts[live]
+                if lp then
+                    F.artPart(art, live, mixc(liveC, K.white, .5), ax, ay, u, .3 + .4 * pulse, 2)
+                else
+                    F.artPart(art, nil, K.white, ax, ay, u, 0, 0)
+                end
+                local base = mixc(K.track, K.low, .55)
+                for _, o in ipairs(F.BODYORDER) do
+                    local q = arts[o]
+                    if q and art.parts[o] then
+                        F.artPart(art, o, base, ax, ay, u, 1, 0)
+                        F.artPart(art, o, q.c, ax, ay, u, q.on * (.88 + .12 * q.e), 0)
+                        F.artPart(art, o, K.white, ax, ay, u, q.e * .22, 0)
+                    end
+                end
+                if lp then disc(ax + (lp[1] + lp[3] / 2) * u, ay + (lp[2] + lp[4] / 2) * u, 2.5, K.white) end
+            else
+                if live then F.drawPart(B[live], mixc(liveC, K.white, .5), .25 + .35 * pulse, 2.5) end
+                for _, o in ipairs(F.BODYORDER) do
+                    if has[o] then F.drawPart(B[o], cols[o], 1, 0) end
+                end
+                if live then
+                    local b = B[live].box
+                    disc(b[1] + b[3] / 2, b[2] + b[4] / 2, 2.5, K.white)
+                end
+            end
+            if over and press(true) then r:pick(over) end
+            -- what is in use right now, above the buttons
+            local lf = tween('bL' .. r.uid, live and 1 or 0, T.hover)
+            if r.live then
+                local sy = A and g.Y + g.h - 17 or g.Y + g.h - 45
+                disc(g.L + 4, sy - 3.5, 3.5, mixc(K.track, liveC, lf))
+                text(live and ('Aiming at ' .. live) or 'Not aiming', g.L + 14, sy, 10, mixc(K.low, K.text, lf))
+            end
+            local bx = A and g.R - 54 or g.L
             local all = #got == #r.options
             if r.levels then
                 local n = #r.levels
@@ -2539,17 +2689,22 @@ local Library = (function()
                     for _, o in ipairs(r.options) do
                         if F.level(v[o]) == n + 1 - i then insert(names, o) end
                     end
-                    local y, f = g.Y + 44 + 30 * (i - 1), tween('bt' .. r.uid .. i, #names > 0 and 1 or 0, T.hover)
-                    disc(g.L + 4, y - 3.5, 3.5, mixc(K.track, q[2], .35 + .65 * f))
-                    text(q[1], g.L + 14, y, 10, mixc(K.low, K.text, f))
-                    text(fitText(concat(names, ', '), 10, 112), g.L + 14, y + 13, 10, K.low)
+                    local f = tween('bt' .. r.uid .. i, #names > 0 and 1 or 0, T.hover)
+                    local x, y, nw = g.L, g.Y + 44 + 30 * (i - 1), 112
+                    if A then
+                        nw = (PW - 12) / n - 16
+                        x, y = g.L + (nw + 22) * (i - 1), g.Y + FH + 66
+                    end
+                    disc(x + 4, y - 3.5, 3.5, mixc(K.track, q[2], .35 + .65 * f))
+                    text(q[1], x + 14, y, 10, mixc(K.low, K.text, f))
+                    text(fitText(#names > 0 and concat(names, ', ') or '-', 10, nw), x + 14, y + 13, 10, K.low)
                 end
-                if F.drawButton('ba' .. r.uid, g.L, g.Y + 145, 54, 24, 'All', not all) then
+                if F.drawButton('ba' .. r.uid, bx, g.Y + g.h - 33, 54, 24, 'All', not all) then
                     local s = copy(v)
                     for _, o in ipairs(r.options) do s[o] = s[o] or 1 end
                     r:set(s)
                 end
-                if not r.least and F.drawButton('bn' .. r.uid, g.L + 60, g.Y + 145, 54, 24, 'None', #got > 0) then
+                if not r.least and F.drawButton('bn' .. r.uid, g.L + 60, g.Y + g.h - 33, 54, 24, 'None', #got > 0) then
                     r:set({})
                 end
                 local q = over and r.levels[F.level(v[over])]
@@ -2562,8 +2717,8 @@ local Library = (function()
                 text((l[i] or '') .. (i == 4 and #l > 4 and ' ...' or ''), g.L, g.Y + 28 + 14 * i, 10,
                     over and K.text or K.low)
             end
-            if F.drawButton('ba' .. r.uid, g.L, g.Y + 145, 54, 24, 'All', not all) then r:set(copy(r.options)) end
-            if not r.least and F.drawButton('bn' .. r.uid, g.L + 60, g.Y + 145, 54, 24, 'None', #got > 0) then
+            if F.drawButton('ba' .. r.uid, bx, g.Y + g.h - 33, 54, 24, 'All', not all) then r:set(copy(r.options)) end
+            if not r.least and F.drawButton('bn' .. r.uid, g.L + 60, g.Y + g.h - 33, 54, 24, 'None', #got > 0) then
                 r:set({})
             end
             say(g.hv and not over, r.tip)
@@ -2624,7 +2779,7 @@ local Library = (function()
                 local _, h = F.chipsOf(r)
                 return 37 + h
             elseif k == 'figure' then
-                return 178
+                return r.art and (r.tall or 414) or 178
             elseif k == 'stats' then
                 return 54
             elseif k == 'note' then
